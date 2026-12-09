@@ -6,7 +6,12 @@ sur les rails ronds de selle de vélo (Ø 7 mm standard), à l'image des montage
 
 ## Fichiers
 
-- `moto_tag2_saddle_mount.FCMacro` : macro FreeCAD paramétrique
+- `moto_tag2_saddle_mount.FCMacro` : macro FreeCAD paramétrique (version primitives, 2 vis)
+- `moto_tag2_saddle_mount_sketches.FCMacro` : version PartDesign, sketches éditables, 4 vis, assise fine
+- `moto_tag2_mount_original.FCMacro` : **version fidèle au modèle d'origine** — bottom et couvercle
+  importés depuis les STL (géométrie identique), corps reconstruit en sketches avec hauteur paramétrable
+- `Bike+saddle+airtag+mount-*.STL` : pièces d'origine (requises par `moto_tag2_mount_original.FCMacro`,
+  à placer dans le même dossier que la macro)
 
 ## Utilisation dans FreeCAD
 

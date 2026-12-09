@@ -1,0 +1,325 @@
+# -*- coding: utf-8 -*-
+# =====================================================================
+#  Support tag sous selle — reproduction du modèle MakerWorld d'origine
+#  -------------------------------------------------------------------
+#  Pièces :
+#   - BOTTOM : importée depuis Bike+saddle+airtag+mount-bottom.STL
+#              (géométrie identique au modèle d'origine)
+#   - CORPS  : reconstruit en PartDesign avec SKETCHES éditables,
+#              calqué sur les cotes mesurées du corps d'origine,
+#              avec HAUTEUR CORPS paramétrable (c'est LE réglage)
+#   - LID    : importée depuis Bike+saddle+airtag+mount-top.STL
+#              (géométrie identique au modèle d'origine)
+#
+#  IMPORTANT : les 3 fichiers STL doivent rester à côté de la macro
+#  (même dossier). Modifiez STL_DIR si besoin.
+#
+#  Corps d'origine (mesuré sur les STL) : 40 x 57.8 x 11 mm
+#   - 4 vis assise D4.5 a (±6.13, ±9.25) du centre
+#   - 4 vis couvercle D4.5 a (±16.0, ±12.35) du centre
+#   - encoches rails : entraxe 34 mm (±17 du centre)
+#
+#  Utilisation : ouvrir dans FreeCAD et exécuter la macro.
+# =====================================================================
+
+import os
+import math
+import FreeCAD as App
+import Part
+import Mesh
+import Sketcher
+
+V = App.Vector
+
+# ========================= PARAMÈTRES ================================
+
+# --- HAUTEUR DU CORPS : le paramètre demandé (mm) ---
+HAUTEUR_CORPS = 14.0    # corps d'origine : 11.0 ; min conseillé : 12.0
+
+# --- Moto Tag 2 (31.9 mm de diamètre, 8 mm d'épaisseur) ---
+TAG_DIAMETER  = 31.9
+TAG_FIT       = 0.4
+POCKET_DEPTH  = 6.0     # partie du tag logée dans le corps (le reste
+                        # monte dans la cavité du couvercle d'origine)
+
+# --- Cotes mesurées sur les STL d'origine ---
+BODY_L        = 40.0    # longueur du corps
+BODY_W        = 57.8    # largeur du corps
+CORNER_R      = 6.0     # rayon des coins
+RAIL_SPACING  = 34.0    # entraxe des encoches rails (±17 du centre)
+CHANNEL_R     = 5.0     # rayon des encoches du corps
+
+# --- Vis (mesurées) ---
+ASSISE_VIS_D     = 4.5
+ASSISE_VIS_XY    = (6.13, 9.25)   # ± : entraxe 12.25 x 18.5
+ASSISE_FRAIS_D   = 6.0
+ASSISE_FRAIS_P   = 2.2
+COUV_VIS_D       = 4.5
+COUV_VIS_XY      = (16.0, 12.35)  # ± : entraxe 32 x 24.7
+
+STL_DIR = ""            # laisser vide = dossier de la macro
+
+STL_BOTTOM = "Bike+saddle+airtag+mount-bottom.STL"
+STL_LID    = "Bike+saddle+airtag+mount-top.STL"
+
+DOC_NAME = "MotoTag2_Mount_Original"
+
+# ========================= OUTILS ====================================
+
+def find_stl(name):
+    cands = []
+    if STL_DIR:
+        cands.append(os.path.join(STL_DIR, name))
+    try:
+        cands.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), name))
+    except Exception:
+        pass
+    cands.append(os.path.join(os.getcwd(), name))
+    try:
+        cands.append(os.path.join(App.getUserAppDataDir(), "Macro", name))
+    except Exception:
+        pass
+    for c in cands:
+        if os.path.isfile(c):
+            return c
+    raise IOError("STL introuvable : " + name +
+                  " (mettez le STL a cote de la macro ou reglez STL_DIR)")
+
+def origin_plane(body, role):
+    for f in body.Origin.OriginFeatures:
+        if getattr(f, 'Role', '') == role or f.Name.startswith(role):
+            return f
+    return None
+
+def new_sketch(body, name, plane_role, z=0.0):
+    sk = body.newObject('Sketcher::SketchObject', name)
+    plane = origin_plane(body, plane_role)
+    try:
+        sk.AttachmentSupport = [(plane, '')]
+    except Exception:
+        sk.Support = [(plane, '')]
+    sk.MapMode = 'FlatFace'
+    if z:
+        sk.AttachmentOffset = App.Placement(V(0, 0, z), App.Rotation())
+    return sk
+
+def line(sk, p1, p2):
+    return sk.addGeometry(Part.LineSegment(V(p1[0], p1[1], 0), V(p2[0], p2[1], 0)), False)
+
+def arc(sk, c, r, a1, a2):
+    return sk.addGeometry(Part.ArcOfCircle(Part.Circle(V(c[0], c[1], 0), V(0, 0, 1), r), a1, a2), False)
+
+def circle(sk, c, r):
+    return sk.addGeometry(Part.Circle(V(c[0], c[1], 0), V(0, 0, 1), r), False)
+
+def cons(sk, ctype, *args):
+    try:
+        return sk.addConstraint(Sketcher.Constraint(ctype, *args))
+    except Exception as e:
+        App.Console.PrintWarning("Contrainte %s ignoree : %s\n" % (ctype, e))
+        return -1
+
+def named(sk, idx, name):
+    try:
+        if idx >= 0:
+            sk.renameConstraint(idx, name)
+    except Exception:
+        pass
+
+def dim_radius(sk, g, value, name):
+    named(sk, cons(sk, 'Radius', g, value), name)
+
+def dim_dx(sk, g1, p1, g2, p2, value, name):
+    named(sk, cons(sk, 'DistanceX', g1, p1, g2, p2, value), name)
+
+def dim_dy(sk, g1, p1, g2, p2, value, name):
+    named(sk, cons(sk, 'DistanceY', g1, p1, g2, p2, value), name)
+
+def rounded_rect(sk, hw, hh, r):
+    """Rectangle arrondi centré, contraint par tangences."""
+    g1 = line(sk, (-hw + r, -hh), (hw - r, -hh))
+    g2 = arc(sk, (hw - r, -hh + r), r, -math.pi / 2.0, 0.0)
+    g3 = line(sk, (hw, -hh + r), (hw, hh - r))
+    g4 = arc(sk, (hw - r, hh - r), r, 0.0, math.pi / 2.0)
+    g5 = line(sk, (hw - r, hh), (-hw + r, hh))
+    g6 = arc(sk, (-hw + r, hh - r), r, math.pi / 2.0, math.pi)
+    g7 = line(sk, (-hw, hh - r), (-hw, -hh + r))
+    g8 = arc(sk, (-hw + r, -hh + r), r, math.pi, 3.0 * math.pi / 2.0)
+    for (a, pa, b, pb) in ((g1, 2, g2, 1), (g2, 2, g3, 1), (g3, 2, g4, 1), (g4, 2, g5, 1),
+                           (g5, 2, g6, 1), (g6, 2, g7, 1), (g7, 2, g8, 1), (g8, 2, g1, 1)):
+        cons(sk, 'Coincident', a, pa, b, pb)
+    for g in (g1, g3, g5, g7):
+        cons(sk, 'Horizontal' if g in (g1, g5) else 'Vertical', g)
+    cons(sk, 'Tangent', g1, 2, g2, 1)
+    cons(sk, 'Tangent', g3, 2, g4, 1)
+    cons(sk, 'Tangent', g5, 2, g6, 1)
+    cons(sk, 'Tangent', g7, 2, g8, 1)
+    dim_radius(sk, g2, r, 'RAYON_COIN')
+    dim_dx(sk, g1, 1, g1, 2, 2.0 * (hw - r), 'LARGEUR_UTILE')
+    dim_dy(sk, g3, 1, g3, 2, 2.0 * (hh - r), 'LONGUEUR_UTILE')
+    dim_dx(sk, -1, 1, g2, 3, hw - r, 'DEMI_L_COIN')
+    dim_dy(sk, -1, 1, g2, 3, -hh + r, 'DEMI_W_COIN')
+    return g1
+
+def import_stl(path, doc, name, color, placement=None):
+    m = Mesh.Mesh(path)
+    sh = Part.Shape()
+    sh.makeShapeFromMesh(m.Topology, 0.3)
+    shape = sh
+    try:
+        sol = Part.makeSolid(sh)
+        if sol.isValid():
+            shape = sol
+        else:
+            App.Console.PrintWarning(name + " : solide obtenu non valide, coque utilisee\n")
+    except Exception:
+        App.Console.PrintWarning(name + " : conversion en solide impossible, coque utilisee\n")
+    obj = doc.addObject("Part::Feature", name)
+    obj.Shape = shape
+    if placement is not None:
+        obj.Placement = placement
+    try:
+        if App.GuiUp:
+            obj.ViewObject.ShapeColor = color
+    except Exception:
+        pass
+    return obj
+
+# ========================= CORPS PARAMÉTRIQUE ========================
+
+def build_corps(doc):
+    body = doc.addObject('PartDesign::Body', 'Corps_Parametrique')
+
+    H = HAUTEUR_CORPS
+    floor = H - POCKET_DEPTH      # cote du fond du logement
+
+    # 1) contour arrondi, extrusion de la hauteur
+    sk = new_sketch(body, 'ContourCorps', 'XY_Plane')
+    rounded_rect(sk, BODY_L / 2.0, BODY_W / 2.0, CORNER_R)
+    pad = body.newObject('PartDesign::Pad', 'PadCorps')
+    pad.Profile = sk
+    pad.Length = H
+    doc.recompute()
+
+    # 2) logement du tag (D32.3, fond plat, depuis la face superieure)
+    sk2 = new_sketch(body, 'LogementTag', 'XY_Plane', H)
+    c = circle(sk2, (0.0, 0.0), (TAG_DIAMETER + TAG_FIT) / 2.0)
+    dim_radius(sk2, c, (TAG_DIAMETER + TAG_FIT) / 2.0, 'TAG_DIAMETER')
+    pk = body.newObject('PartDesign::Pocket', 'Logement')
+    pk.Profile = sk2
+    pk.Length = POCKET_DEPTH
+    doc.recompute()
+
+    # 3) encoches rails (demi-cylindres ouverts en face inferieure)
+    sk3 = new_sketch(body, 'EncochesRails', 'YZ_Plane')
+    c1 = circle(sk3, ( RAIL_SPACING / 2.0, 0.0), CHANNEL_R)
+    c2 = circle(sk3, (-RAIL_SPACING / 2.0, 0.0), CHANNEL_R)
+    dim_radius(sk3, c1, CHANNEL_R, 'RAYON_ENCOCHES')
+    dim_dx(sk3, -1, 1, c1, 3, RAIL_SPACING / 2.0, 'ENTRAXE_DEMI')
+    pk2 = body.newObject('PartDesign::Pocket', 'Encoches')
+    pk2.Profile = sk3
+    pk2.Type = 'ThroughAll'
+    pk2.Midplane = True
+    doc.recompute()
+
+    # 4) 4 trous traversants pour les vis d'assise (accès par le logement)
+    sk4 = new_sketch(body, 'VisAssise', 'XY_Plane', H)
+    for sx in (-ASSISE_VIS_XY[0], ASSISE_VIS_XY[0]):
+        for sy in (-ASSISE_VIS_XY[1], ASSISE_VIS_XY[1]):
+            c = circle(sk4, (sx, sy), ASSISE_VIS_D / 2.0)
+            dim_radius(sk4, c, ASSISE_VIS_D / 2.0, 'VIS_ASSISE_DIA')
+            dim_dx(sk4, -1, 1, c, 3, sx, 'VIS_X')
+            dim_dy(sk4, -1, 1, c, 3, sy, 'VIS_Y')
+    pk3 = body.newObject('PartDesign::Pocket', 'TrousVisAssise')
+    pk3.Profile = sk4
+    pk3.Type = 'ThroughAll'
+    doc.recompute()
+
+    # 5) fraisures des têtes de vis, dans le fond du logement
+    sk5 = new_sketch(body, 'FraisuresVis', 'XY_Plane', floor)
+    for sx in (-ASSISE_VIS_XY[0], ASSISE_VIS_XY[0]):
+        for sy in (-ASSISE_VIS_XY[1], ASSISE_VIS_XY[1]):
+            c = circle(sk5, (sx, sy), ASSISE_FRAIS_D / 2.0)
+            dim_radius(sk5, c, ASSISE_FRAIS_D / 2.0, 'FRAISURE_DIA')
+    pk4 = body.newObject('PartDesign::Pocket', 'Fraisures')
+    pk4.Profile = sk5
+    pk4.Length = ASSISE_FRAIS_P
+    doc.recompute()
+
+    # 6) 4 trous borgnes pour les vis du couvercle (depuis la face inferieure)
+    sk6 = new_sketch(body, 'VisCouvercle', 'XY_Plane')
+    for sx in (-COUV_VIS_XY[0], COUV_VIS_XY[0]):
+        for sy in (-COUV_VIS_XY[1], COUV_VIS_XY[1]):
+            c = circle(sk6, (sx, sy), COUV_VIS_D / 2.0)
+            dim_radius(sk6, c, COUV_VIS_D / 2.0, 'VIS_COUV_DIA')
+            dim_dx(sk6, -1, 1, c, 3, sx, 'VIS_COUV_X')
+            dim_dy(sk6, -1, 1, c, 3, sy, 'VIS_COUV_Y')
+    pk5 = body.newObject('PartDesign::Pocket', 'TrousVisCouvercle')
+    pk5.Profile = sk6
+    pk5.Length = H - 1.5
+    pk5.Reversed = True
+    doc.recompute()
+    return body
+
+# ========================= ASSEMBLAGE ================================
+
+def run():
+    if DOC_NAME in App.listDocuments():
+        App.closeDocument(DOC_NAME)
+    doc = App.newDocument(DOC_NAME)
+
+    if HAUTEUR_CORPS < 12.0:
+        App.Console.PrintWarning(
+            "HAUTEUR_CORPS = %.1f mm : tres faible. Les encoches rails "
+            "(prof. 5 mm) risquent de percer le fond du logement.\n" % HAUTEUR_CORPS)
+
+    # --- BOTTOM : importée telle quelle ---
+    p_bottom = find_stl(STL_BOTTOM)
+    m_bot = Mesh.Mesh(p_bottom)
+    bb = m_bot.BoundBox
+    import_stl(p_bottom, doc, "Bas_Original", (0.65, 0.65, 0.65))
+    # reperes du bas : centre X/Z, dessus de la dalle = Y max - 0.0 (dalles 6.27..11.27)
+    bot_cx = (bb.XMin + bb.XMax) / 2.0
+    bot_cz = (bb.ZMin + bb.ZMax) / 2.0
+    slab_top = bb.YMin + 11.27   # face plane centrale mesuree (Y 6.27..11.27)
+
+    # --- CORPS : construit a plat puis positionne sur le bas ---
+    body = build_corps(doc)
+    doc.recompute()
+    body.Placement = App.Placement(V(bot_cx, slab_top, bot_cz),
+                                   App.Rotation(V(1, 0, 0), 90))
+
+    # --- LID : importée, posée sur le corps ---
+    p_lid = find_stl(STL_LID)
+    m_lid = Mesh.Mesh(p_lid)
+    bl = m_lid.BoundBox
+    dx = bot_cx - (bl.XMin + bl.XMax) / 2.0
+    dy = (slab_top + HAUTEUR_CORPS) - bl.YMin
+    dz = bot_cz - (bl.ZMin + bl.ZMax) / 2.0
+    import_stl(p_lid, doc, "Couvercle_Original", (0.15, 0.15, 0.15),
+               App.Placement(V(dx, dy, dz), App.Rotation()))
+
+    doc.recompute()
+
+    App.Console.PrintMessage(
+        "\n=== Support tag — bas et couvercle d'origine, corps parametrique ===\n"
+        "Hauteur du corps        : %.1f mm (origine : 11.0)\n"
+        "Logement tag            : D%.1f x %.1f mm (fond a %.1f mm au-dessus des rails)\n"
+        "Encoches rails          : entraxe %.1f mm\n"
+        "Vis assise (4)          : M3x12, têtes fraisees dans le fond du logement\n"
+        "Vis couvercle (4)       : M3x%d, têtes sous le couvercle\n"
+        "=== 3 pieces creees ===\n"
+        % (HAUTEUR_CORPS, TAG_DIAMETER + TAG_FIT, POCKET_DEPTH, HAUTEUR_CORPS - POCKET_DEPTH,
+           RAIL_SPACING, round(HAUTEUR_CORPS + 4.0))
+    )
+    return doc
+
+def exporter_step(chemin):
+    doc = App.getDocument(DOC_NAME)
+    import Import
+    Import.export([doc.getObject("Bas_Original"),
+                   doc.getObject("Corps_Parametrique"),
+                   doc.getObject("Couvercle_Original")], chemin)
+    App.Console.PrintMessage("STEP exporte : %s\n" % chemin)
+
+run()

@@ -38,11 +38,27 @@ sur les rails ronds de selle de vélo (Ø 7 mm standard), à l'image des montage
 
 ## Fixation
 
-- 2 × **vis M3 tête fraisée** (voir longueur recommandée affichée par la
-  macro dans la console, ~25 mm avec les réglages par défaut) en diagonale,
-  à travers le corps dans l'assise.
+- 4 × **vis M3 tête cylindrique** vissées par dessous, à travers l'assise,
+  dans des trous borgnes du corps (schéma repris du modèle d'origine :
+  rectangle de vis entre les rails, entraxe 13 × 19 mm). La longueur
+  recommandée s'affiche dans la console FreeCAD à l'exécution.
 - Le couvercle se tient par friction ; un point de colle peut être ajouté
   pour un montage définitif.
+
+## Conception
+
+Structure inspirée du modèle « AirTag hidden bike saddle mount » de
+MakerWorld (analyse par rétro-conception des 3 STL fournis : 4 vis
+d'assemblage assise/corps, logement du tag surélevé, couvercle Emmailloté
+par friction), adaptée au Moto Tag 2 (Ø 31,9 × 8 mm) :
+
+- l'assise d'origine épouse la courbure de la selle du concepteur ; ici les
+  encoches sont des cylindres droits paramétriques (à ajuster à votre selle
+  via `RAIL_SPACING` et `RAIL_DIAMETER`) ;
+- l'assise est volontairement plus fine et plus courte que le logement du
+  tag (25 × 5,5 mm contre 40 × 11 mm dans l'original) ;
+- la hauteur entre le dessus des rails et le fond du logement du tag est
+  libre (`RAIL_TO_TAG_HEIGHT`).
 
 ## Impression 3D
 

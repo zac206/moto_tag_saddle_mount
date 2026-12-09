@@ -48,10 +48,12 @@ GROOVE_LENGTH  = 16.0     # portion droite des encoches du corps
 LID_THICKNESS  = 2.0
 LID_CLEARANCE  = 0.15
 
-# --- Fixation : 2 vis M3 tête cylindrique, vissées PAR DESSOUS ---
+# --- Fixation assise/corps : 4 vis M3 tête cylindrique, vissées PAR DESSOUS ---
+# (même schéma que le modèle d'origine : rectangle de 4 vis entre les rails)
 SCREW_DIA      = 3.2      # passage dans l'assise
 SCREW_PILOT    = 2.5      # pré-perçage borgne dans le corps
-SCREW_X        = 9.0      # position des vis le long des rails (± SCREW_X)
+SCREW_X        = 6.5      # position des vis : (± SCREW_X, ± SCREW_Y)
+SCREW_Y        = 9.5
 
 DOC_NAME = "MotoTag2_SaddleMount_PD"
 
@@ -212,14 +214,14 @@ def build_assise(doc):
     pad.Midplane = True
     doc.recompute()
 
-    # 2 trous de vis traversants (vissées par dessous)
+    # 4 trous de vis traversants (vissées par dessous)
     sk2 = new_sketch(body, 'TrousVisAssise', 'XY_Plane', Z_PLATE_TOP)
-    c1 = circle(sk2, (-SCREW_X, 0.0), SCREW_DIA / 2.0)
-    c2 = circle(sk2, ( SCREW_X, 0.0), SCREW_DIA / 2.0)
-    dim_radius(sk2, c1, SCREW_DIA / 2.0, 'VIS_DIA')
-    dim_dist_x(sk2, -1, 1, c1, 3, -SCREW_X, 'VIS_X1')
-    dim_dist_x(sk2, -1, 1, c2, 3, SCREW_X, 'VIS_X2')
-    dim_dist_y(sk2, -1, 1, c1, 3, 0.0, 'VIS_Y')
+    for sx in (-SCREW_X, SCREW_X):
+        for sy in (-SCREW_Y, SCREW_Y):
+            c = circle(sk2, (sx, sy), SCREW_DIA / 2.0)
+            dim_radius(sk2, c, SCREW_DIA / 2.0, 'VIS_DIA')
+            dim_dist_x(sk2, -1, 1, c, 3, sx, 'VIS_X')
+            dim_dist_y(sk2, -1, 1, c, 3, sy, 'VIS_Y')
     pocket = body.newObject('PartDesign::Pocket', 'TrousVis')
     pocket.Profile = sk2
     pocket.Type = 'ThroughAll'
@@ -260,13 +262,14 @@ def build_corps(doc):
     pk2.Reversed = True
     doc.recompute()
 
-    # 2 trous borgnes pour les vis M3 (depuis la face inférieure)
+    # 4 trous borgnes pour les vis M3 (depuis la face inférieure)
     sk4 = new_sketch(body, 'TrousVisCorps', 'XY_Plane', Z_PLATE_TOP)
-    c1 = circle(sk4, (-SCREW_X, 0.0), SCREW_PILOT / 2.0)
-    c2 = circle(sk4, ( SCREW_X, 0.0), SCREW_PILOT / 2.0)
-    dim_radius(sk4, c1, SCREW_PILOT / 2.0, 'VIS_PILOT_DIA')
-    dim_dist_x(sk4, -1, 1, c1, 3, -SCREW_X, 'VIS_X1')
-    dim_dist_x(sk4, -1, 1, c2, 3, SCREW_X, 'VIS_X2')
+    for sx in (-SCREW_X, SCREW_X):
+        for sy in (-SCREW_Y, SCREW_Y):
+            c = circle(sk4, (sx, sy), SCREW_PILOT / 2.0)
+            dim_radius(sk4, c, SCREW_PILOT / 2.0, 'VIS_PILOT_DIA')
+            dim_dist_x(sk4, -1, 1, c, 3, sx, 'VIS_X')
+            dim_dist_y(sk4, -1, 1, c, 3, sy, 'VIS_Y')
     pk3 = body.newObject('PartDesign::Pocket', 'TrousVisBorgnes')
     pk3.Profile = sk4
     pk3.Length = BLIND_DEPTH
@@ -327,7 +330,7 @@ def run():
         "Hauteur rail -> tag    : %.1f mm\n"
         "Assise                 : %.1f x %.1f x %.1f mm (fine)\n"
         "Logement tag           : D%.1f x %.1f mm\n"
-        "Vis M3 (par dessous)   : 2 x M3x%d tete cylindrique\n"
+        "Vis M3 (par dessous)   : 4 x M3x%d tete cylindrique\n"
         "=== 3 corps crees avec sketches editables ===\n"
         % (RAIL_SPACING, RAIL_TO_TAG_HEIGHT, PLATE_LENGTH, PLATE_Y, PLATE_THK,
            TAG_DIAMETER + TAG_FIT, POCKET_DEPTH, round(SCREW_LEN))

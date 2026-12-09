@@ -1,0 +1,345 @@
+# -*- coding: utf-8 -*-
+# =====================================================================
+#  Support de Motorola Moto Tag 2 sous selle de vélo — 3 pièces
+#  VERSION PARTDESIGN : pièces construites avec des SKETCHES éditables
+#  -------------------------------------------------------------------
+#  Utilisation dans FreeCAD :
+#    1. Fichier > Ouvrir cette macro (ou Macro > Macros... > Exécuter)
+#    2. Les 3 pièces (Bodies) sont créées avec leurs sketches dans l'arbre
+#    3. Pour modifier une cote : double-cliquez sur un sketch de l'arbre
+#       et éditez les contraintes cotées (nommées d'après les paramètres)
+#    4. Ou modifiez les PARAMÈTRES ci-dessous et relancez la macro
+#
+#  Astuce : les sketches ne sont pas 100% contraints (quelques degrés de
+#  liberté restants) mais toutes les cotes principales sont cotées et
+#  nommées : RAIL_SPACING, TAG_DIAMETER, etc.
+# =====================================================================
+
+import FreeCAD as App
+import Part
+import Sketcher
+
+V = App.Vector
+
+# ========================= PARAMÈTRES ================================
+
+# --- Moto Tag 2 (officiel : 31,9 mm de diamètre, 8 mm d'épaisseur) ---
+TAG_DIAMETER   = 31.9
+TAG_THICKNESS  = 8.0
+TAG_FIT        = 0.4      # jeu d'impression 3D autour du tag
+
+# --- Rails de selle (ronds standard : 7 mm de diamètre) ---
+RAIL_DIAMETER  = 7.0
+RAIL_SPACING   = 45.0     # entraxe entre les deux rails (à mesurer !)
+RAIL_FIT       = 0.25     # jeu dans les encoches
+
+# --- Hauteur configurable : dessus des rails -> fond du logement ---
+RAIL_TO_TAG_HEIGHT = 4.0
+
+# --- Partie 1 : assise fine ---
+PLATE_LENGTH   = 25.0     # longueur de l'assise (le long des rails) : < largeur du tag
+BOTTOM_WALL    = 1.8      # matière sous les encoches (assise fine)
+
+# --- Partie 2 : corps ---
+SIDE_WALL      = 3.0      # paroi autour du logement du tag
+GROOVE_LENGTH  = 16.0     # portion droite des encoches du corps
+
+# --- Partie 3 : couvercle ---
+LID_THICKNESS  = 2.0
+LID_CLEARANCE  = 0.15
+
+# --- Fixation : 2 vis M3 tête cylindrique, vissées PAR DESSOUS ---
+SCREW_DIA      = 3.2      # passage dans l'assise
+SCREW_PILOT    = 2.5      # pré-perçage borgne dans le corps
+SCREW_X        = 9.0      # position des vis le long des rails (± SCREW_X)
+
+DOC_NAME = "MotoTag2_SaddleMount_PD"
+
+# ========================= COTES CALCULÉES ===========================
+
+R        = RAIL_DIAMETER / 2.0
+GR_R     = R + RAIL_FIT                       # rayon des encoches
+POCKET_R = (TAG_DIAMETER + TAG_FIT) / 2.0     # rayon du logement du tag
+POCKET_DEPTH = TAG_THICKNESS + LID_THICKNESS + 0.6
+
+Z_PLATE_TOP = R                              # dessus de l'assise = axe des rails
+PLATE_THK   = GR_R + BOTTOM_WALL             # épaisseur assise
+Z0          = Z_PLATE_TOP - PLATE_THK        # dessous de l'assise
+
+Z_POCKET = 2.0 * R + RAIL_TO_TAG_HEIGHT      # fond du logement du tag
+Z_TOP    = Z_POCKET + POCKET_DEPTH           # dessus du corps
+
+BODY_X    = 2.0 * (POCKET_R + SIDE_WALL)                    # corps : along X
+BODY_Y    = 2.0 * (RAIL_SPACING / 2.0 + GR_R + SIDE_WALL)   # corps : along Y
+PLATE_Y   = 2.0 * (RAIL_SPACING / 2.0 + GR_R + BOTTOM_WALL) # assise : along Y
+
+# Vis borgnes dans le corps : profondeur limitée par le logement du tag
+BLIND_DEPTH = max(2.5, min(7.0, R + RAIL_TO_TAG_HEIGHT - 0.8))
+SCREW_LEN   = PLATE_THK + BLIND_DEPTH
+
+# ========================= PETITS OUTILS =============================
+
+def origin_plane(body, role):
+    for f in body.Origin.OriginFeatures:
+        if getattr(f, 'Role', '') == role or f.Name.startswith(role):
+            return f
+    return None
+
+def new_sketch(body, name, plane_role, z=0.0):
+    sk = body.newObject('Sketcher::SketchObject', name)
+    plane = origin_plane(body, plane_role)
+    try:
+        sk.AttachmentSupport = [(plane, '')]
+    except Exception:
+        sk.Support = [(plane, '')]
+    sk.MapMode = 'FlatFace'
+    if z:
+        sk.AttachmentOffset = App.Placement(V(0, 0, z), App.Rotation())
+    return sk
+
+def line(sk, p1, p2):
+    return sk.addGeometry(Part.LineSegment(V(p1[0], p1[1], 0), V(p2[0], p2[1], 0)), False)
+
+def arc(sk, c, r, a1, a2):
+    return sk.addGeometry(Part.ArcOfCircle(Part.Circle(V(c[0], c[1], 0), V(0, 0, 1), r), a1, a2), False)
+
+def circle(sk, c, r):
+    return sk.addGeometry(Part.Circle(V(c[0], c[1], 0), V(0, 0, 1), r), False)
+
+def cons(sk, ctype, *args):
+    try:
+        return sk.addConstraint(Sketcher.Constraint(ctype, *args))
+    except Exception as e:
+        App.Console.PrintWarning("Contrainte %s ignoree : %s\n" % (ctype, e))
+        return -1
+
+def named(sk, idx, name):
+    try:
+        if idx >= 0:
+            sk.renameConstraint(idx, name)
+    except Exception:
+        pass
+
+def dim_radius(sk, g, value, name):
+    named(sk, cons(sk, 'Radius', g, value), name)
+
+def dim_dist_x(sk, g1, p1, g2, p2, value, name):
+    named(sk, cons(sk, 'DistanceX', g1, p1, g2, p2, value), name)
+
+def dim_dist_y(sk, g1, p1, g2, p2, value, name):
+    named(sk, cons(sk, 'DistanceY', g1, p1, g2, p2, value), name)
+
+def dim_len(sk, g, value, name):
+    named(sk, cons(sk, 'Distance', g, value), name)
+
+def rectangle(sk, hw, hh, name_w, name_h):
+    """Rectangle centré (hw = demi-largeur X, hh = demi-hauteur Y), contraint."""
+    g1 = line(sk, (-hw, -hh), ( hw, -hh))
+    g2 = line(sk, ( hw, -hh), ( hw,  hh))
+    g3 = line(sk, ( hw,  hh), (-hw,  hh))
+    g4 = line(sk, (-hw,  hh), (-hw, -hh))
+    cons(sk, 'Coincident', g1, 2, g2, 1)
+    cons(sk, 'Coincident', g2, 2, g3, 1)
+    cons(sk, 'Coincident', g3, 2, g4, 1)
+    cons(sk, 'Coincident', g4, 2, g1, 1)
+    cons(sk, 'Horizontal', g1)
+    cons(sk, 'Horizontal', g3)
+    cons(sk, 'Vertical', g2)
+    cons(sk, 'Vertical', g4)
+    dim_dist_x(sk, g1, 1, g1, 2, 2.0 * hw, name_w)
+    dim_dist_y(sk, g2, 1, g2, 2, 2.0 * hh, name_h)
+    return g1, g2, g3, g4
+
+def stadium(sk, yc, half_straight, r, name_r, name_y, name_x):
+    """Forme de piste (2 arcs + 2 lignes) centrée en (0, yc), le long de X."""
+    g_ar = arc(sk, ( half_straight, yc), r, -math_pi / 2.0, math_pi / 2.0)
+    g_tl = line(sk, ( half_straight, yc + r), (-half_straight, yc + r))
+    g_al = arc(sk, (-half_straight, yc), r, math_pi / 2.0, 3.0 * math_pi / 2.0)
+    g_bl = line(sk, (-half_straight, yc - r), ( half_straight, yc - r))
+    cons(sk, 'Tangent', g_ar, 2, g_tl, 1)
+    cons(sk, 'Tangent', g_tl, 2, g_al, 1)
+    cons(sk, 'Tangent', g_al, 2, g_bl, 1)
+    cons(sk, 'Tangent', g_bl, 2, g_ar, 1)
+    cons(sk, 'Horizontal', g_tl)
+    cons(sk, 'Horizontal', g_bl)
+    dim_radius(sk, g_ar, r, name_r)
+    dim_dist_y(sk, -1, 1, g_ar, 3, yc, name_y)
+    dim_dist_x(sk, -1, 1, g_ar, 3, half_straight, name_x)
+    return g_ar, g_tl, g_al, g_bl
+
+import math
+math_pi = math.pi
+
+# ========================= PIÈCE 1 : ASSISE ==========================
+
+def build_assise(doc):
+    body = doc.addObject('PartDesign::Body', 'Part1_Assise')
+    # Profil transversal (plan YZ) : rectangle avec 2 encoches semi-circulaires
+    sk = new_sketch(body, 'ProfilAssise', 'YZ_Plane')
+    hw  = RAIL_SPACING / 2.0 + GR_R + BOTTOM_WALL
+    s   = RAIL_SPACING / 2.0
+    g1 = line(sk, (-hw, Z0), (hw, Z0))                    # dessous
+    g2 = line(sk, (hw, Z0), (hw, Z_PLATE_TOP))            # côté droit
+    g3 = line(sk, (hw, Z_PLATE_TOP), (s + GR_R, Z_PLATE_TOP))
+    g4 = arc(sk, (s, Z_PLATE_TOP), GR_R, 0.0, math_pi)    # encoche droite
+    g5 = line(sk, (s - GR_R, Z_PLATE_TOP), (-s + GR_R, Z_PLATE_TOP))
+    g6 = arc(sk, (-s, Z_PLATE_TOP), GR_R, 0.0, math_pi)   # encoche gauche
+    g7 = line(sk, (-s - GR_R, Z_PLATE_TOP), (-hw, Z_PLATE_TOP))
+    g8 = line(sk, (-hw, Z_PLATE_TOP), (-hw, Z0))          # côté gauche
+    cons(sk, 'Coincident', g1, 2, g2, 1)
+    cons(sk, 'Coincident', g2, 2, g3, 1)
+    cons(sk, 'Coincident', g3, 2, g4, 1)
+    cons(sk, 'Coincident', g4, 2, g5, 1)
+    cons(sk, 'Coincident', g5, 2, g6, 1)
+    cons(sk, 'Coincident', g6, 2, g7, 1)
+    cons(sk, 'Coincident', g7, 2, g8, 1)
+    cons(sk, 'Coincident', g8, 2, g1, 1)
+    cons(sk, 'Horizontal', g1)
+    cons(sk, 'Horizontal', g3)
+    cons(sk, 'Horizontal', g5)
+    cons(sk, 'Horizontal', g7)
+    cons(sk, 'Vertical', g2)
+    cons(sk, 'Vertical', g8)
+    dim_radius(sk, g4, GR_R, 'RAIL_R_ENCOCHES')
+    dim_dist_y(sk, -1, 1, g4, 3, Z_PLATE_TOP, 'RAIL_AXE_Z')
+    dim_dist_x(sk, -1, 1, g4, 3, s, 'RAIL_SPACING_DEMI')
+    dim_dist_y(sk, g2, 2, g2, 1, PLATE_THK, 'EPAISSEUR_ASSISE')
+    dim_dist_x(sk, -1, 1, g2, 1, hw, 'DEMI_LARGEUR_ASSISE')
+
+    pad = body.newObject('PartDesign::Pad', 'PadAssise')
+    pad.Profile = sk
+    pad.Length = PLATE_LENGTH
+    pad.Midplane = True
+    doc.recompute()
+
+    # 2 trous de vis traversants (vissées par dessous)
+    sk2 = new_sketch(body, 'TrousVisAssise', 'XY_Plane', Z_PLATE_TOP)
+    c1 = circle(sk2, (-SCREW_X, 0.0), SCREW_DIA / 2.0)
+    c2 = circle(sk2, ( SCREW_X, 0.0), SCREW_DIA / 2.0)
+    dim_radius(sk2, c1, SCREW_DIA / 2.0, 'VIS_DIA')
+    dim_dist_x(sk2, -1, 1, c1, 3, -SCREW_X, 'VIS_X1')
+    dim_dist_x(sk2, -1, 1, c2, 3, SCREW_X, 'VIS_X2')
+    dim_dist_y(sk2, -1, 1, c1, 3, 0.0, 'VIS_Y')
+    pocket = body.newObject('PartDesign::Pocket', 'TrousVis')
+    pocket.Profile = sk2
+    pocket.Type = 'ThroughAll'
+    doc.recompute()
+    return body
+
+# ========================= PIÈCE 2 : CORPS ===========================
+
+def build_corps(doc):
+    body = doc.addObject('PartDesign::Body', 'Part2_Corps')
+
+    sk = new_sketch(body, 'BaseCorps', 'XY_Plane', Z_PLATE_TOP)
+    rectangle(sk, BODY_X / 2.0, BODY_Y / 2.0, 'LARGEUR_CORPS', 'PROFONDEUR_CORPS')
+    pad = body.newObject('PartDesign::Pad', 'PadCorps')
+    pad.Profile = sk
+    pad.Length = Z_TOP - Z_PLATE_TOP
+    doc.recompute()
+
+    # encoches rails (dans la face inférieure, vers le haut)
+    sk2 = new_sketch(body, 'EncochesRails', 'XY_Plane', Z_PLATE_TOP)
+    stadium(sk2,  RAIL_SPACING / 2.0, GROOVE_LENGTH / 2.0, GR_R,
+            'RAIL_R_ENCOCHES', 'RAIL_SPACING_DEMI', 'ENCOCHES_DEMI_DROITE')
+    stadium(sk2, -RAIL_SPACING / 2.0, GROOVE_LENGTH / 2.0, GR_R,
+            'RAIL_R_ENCOCHES', 'RAIL_SPACING_DEMI', 'ENCOCHES_DEMI_DROITE')
+    pk = body.newObject('PartDesign::Pocket', 'Encoches')
+    pk.Profile = sk2
+    pk.Length = GR_R
+    pk.Reversed = True
+    doc.recompute()
+
+    # logement du tag (depuis le fond du logement, vers le haut)
+    sk3 = new_sketch(body, 'LogementTag', 'XY_Plane', Z_POCKET)
+    c = circle(sk3, (0.0, 0.0), POCKET_R)
+    dim_radius(sk3, c, POCKET_R, 'TAG_DIAMETER')
+    pk2 = body.newObject('PartDesign::Pocket', 'Logement')
+    pk2.Profile = sk3
+    pk2.Type = 'ThroughAll'
+    pk2.Reversed = True
+    doc.recompute()
+
+    # 2 trous borgnes pour les vis M3 (depuis la face inférieure)
+    sk4 = new_sketch(body, 'TrousVisCorps', 'XY_Plane', Z_PLATE_TOP)
+    c1 = circle(sk4, (-SCREW_X, 0.0), SCREW_PILOT / 2.0)
+    c2 = circle(sk4, ( SCREW_X, 0.0), SCREW_PILOT / 2.0)
+    dim_radius(sk4, c1, SCREW_PILOT / 2.0, 'VIS_PILOT_DIA')
+    dim_dist_x(sk4, -1, 1, c1, 3, -SCREW_X, 'VIS_X1')
+    dim_dist_x(sk4, -1, 1, c2, 3, SCREW_X, 'VIS_X2')
+    pk3 = body.newObject('PartDesign::Pocket', 'TrousVisBorgnes')
+    pk3.Profile = sk4
+    pk3.Length = BLIND_DEPTH
+    pk3.Reversed = True
+    doc.recompute()
+    return body
+
+# ========================= PIÈCE 3 : COUVERCLE =======================
+
+def build_couvercle(doc):
+    body = doc.addObject('PartDesign::Body', 'Part3_Couvercle')
+
+    sk = new_sketch(body, 'DisqueCouvercle', 'XY_Plane', Z_TOP - LID_THICKNESS)
+    c = circle(sk, (0.0, 0.0), POCKET_R - LID_CLEARANCE)
+    dim_radius(sk, c, POCKET_R - LID_CLEARANCE, 'DIAMETRE_COUVERCLE')
+    pad = body.newObject('PartDesign::Pad', 'PadCouvercle')
+    pad.Profile = sk
+    pad.Length = LID_THICKNESS
+    doc.recompute()
+
+    # encoche de démontage
+    sk2 = new_sketch(body, 'EncocheDemo', 'XY_Plane', Z_TOP)
+    g1 = line(sk2, (-3.0, 12.0), (3.0, 12.0))
+    g2 = line(sk2, (3.0, 12.0), (3.0, POCKET_R + 4.0))
+    g3 = line(sk2, (3.0, POCKET_R + 4.0), (-3.0, POCKET_R + 4.0))
+    g4 = line(sk2, (-3.0, POCKET_R + 4.0), (-3.0, 12.0))
+    cons(sk2, 'Coincident', g1, 2, g2, 1)
+    cons(sk2, 'Coincident', g2, 2, g3, 1)
+    cons(sk2, 'Coincident', g3, 2, g4, 1)
+    cons(sk2, 'Coincident', g4, 2, g1, 1)
+    cons(sk2, 'Horizontal', g1)
+    cons(sk2, 'Horizontal', g3)
+    cons(sk2, 'Vertical', g2)
+    cons(sk2, 'Vertical', g4)
+    dim_dist_x(sk2, g1, 1, g1, 2, 6.0, 'ENCOCHES_LARGEUR')
+    pk = body.newObject('PartDesign::Pocket', 'Encoche')
+    pk.Profile = sk2
+    pk.Length = LID_THICKNESS + 0.5
+    doc.recompute()
+    return body
+
+# ========================= EXÉCUTION =================================
+
+def run():
+    if DOC_NAME in App.listDocuments():
+        App.closeDocument(DOC_NAME)
+    doc = App.newDocument(DOC_NAME)
+
+    build_assise(doc)
+    build_corps(doc)
+    build_couvercle(doc)
+
+    doc.recompute()
+
+    App.Console.PrintMessage(
+        "\n=== Support Moto Tag 2 (version PartDesign / sketches) ===\n"
+        "Entraxe rails          : %.1f mm\n"
+        "Hauteur rail -> tag    : %.1f mm\n"
+        "Assise                 : %.1f x %.1f x %.1f mm (fine)\n"
+        "Logement tag           : D%.1f x %.1f mm\n"
+        "Vis M3 (par dessous)   : 2 x M3x%d tete cylindrique\n"
+        "=== 3 corps crees avec sketches editables ===\n"
+        % (RAIL_SPACING, RAIL_TO_TAG_HEIGHT, PLATE_LENGTH, PLATE_Y, PLATE_THK,
+           TAG_DIAMETER + TAG_FIT, POCKET_DEPTH, round(SCREW_LEN))
+    )
+    return doc
+
+def exporter_step(chemin):
+    doc = App.getDocument(DOC_NAME)
+    import Import
+    Import.export([doc.getObject("Part1_Assise"),
+                   doc.getObject("Part2_Corps"),
+                   doc.getObject("Part3_Couvercle")], chemin)
+    App.Console.PrintMessage("STEP exporte : %s\n" % chemin)
+
+run()

@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+# =====================================================================
+#  Support de Motorola Moto Tag 2 sous selle de vélo — 3 pièces
+#  -------------------------------------------------------------------
+#  Utilisation dans FreeCAD :
+#    1. Menu Macro > Macros... > Créer / ou ouvrez ce fichier
+#    2. Exécuter la macro : les 3 pièces sont créées dans un nouveau document
+#    3. Pour exporter en STEP : voir la fonction exporter_step() en bas
+#
+#  Pièces :
+#    - Partie 1 "Assise"        : sous les rails, encoches qui épousent les rails
+#    - Partie 2 "Corps"         : au-dessus des rails, contient le logement du tag
+#    - Partie 3 "Couvercle"     : se clipse par friction sur le logement
+#
+#  Toutes les cotes sont paramétriques : modifiez les valeurs ci-dessous
+#  puis relancez la macro.
+# =====================================================================
+
+import FreeCAD as App
+import Part
+
+# ========================= PARAMÈTRES ================================
+
+# --- Moto Tag 2 (officiel : 31,9 mm de diamètre, 8 mm d'épaisseur) ---
+TAG_DIAMETER   = 31.9
+TAG_THICKNESS  = 8.0
+TAG_FIT        = 0.4      # jeu d'impression 3D autour du tag
+
+# --- Rails de selle (ronds standard : 7 mm de diamètre) ---
+RAIL_DIAMETER  = 7.0
+RAIL_SPACING   = 45.0     # ENTRAXE entre les deux rails (à mesurer ! 40-50 mm en général)
+RAIL_FIT       = 0.25     # jeu dans les encoches
+
+# --- Hauteur configurable : dessus des rails -> fond du logement du tag ---
+RAIL_TO_TAG_HEIGHT = 4.0
+
+# --- Construction ---
+GROOVE_LENGTH  = 16.0     # longueur des encoches le long des rails
+BOTTOM_WALL    = 2.5      # matière sous les rails (partie 1)
+SIDE_WALL      = 3.0      # paroi autour du logement du tag (partie 2)
+LID_THICKNESS  = 2.0      # épaisseur du couvercle
+LID_CLEARANCE  = 0.15     # jeu latéral du couvercle (maintien par friction)
+
+# --- Fixation partie 1 / partie 2 : 2 vis M3 en diagonale ---
+SCREW_DIA      = 3.2      # passage de vis M3 (partie 2)
+SCREW_PILOT    = 2.5      # pré-perçage auto-taraudeur (partie 1)
+SCREW_CSK_DIA  = 5.8      # fraisage tête de vis
+
+DOC_NAME = "MotoTag2_SaddleMount"
+
+# ========================= COTES CALCULÉES ===========================
+
+R        = RAIL_DIAMETER / 2.0
+GR_R     = R + RAIL_FIT                      # rayon des encoches
+POCKET_R = (TAG_DIAMETER + TAG_FIT) / 2.0    # rayon du logement du tag
+POCKET_DEPTH = TAG_THICKNESS + LID_THICKNESS + 0.6
+
+Z0        = -BOTTOM_WALL          # dessous de la partie 1
+Z_RAIL_C  = R                     # axe des rails
+Z_RAIL_TOP = 2.0 * R              # dessus des rails
+Z_POCKET  = Z_RAIL_TOP + RAIL_TO_TAG_HEIGHT   # fond du logement du tag
+Z_TOP     = Z_POCKET + POCKET_DEPTH           # dessus de la partie 2
+
+# Partie 2 : assez grande pour contenir le logement du tag + les rails
+BODY_X   = 2.0 * (POCKET_R + 3.0)                       # along X
+BODY_Y   = 2.0 * (RAIL_SPACING / 2.0 + GR_R + SIDE_WALL)  # along Y
+# Partie 1 : plaque sous les rails
+PLATE_X  = 34.0
+PLATE_Y  = 2.0 * (RAIL_SPACING / 2.0 + GR_R + BOTTOM_WALL)
+
+# Vis en diagonale, entre le logement du tag et les encoches
+SCREW_PTS = [( 14.5,  14.5), (-14.5, -14.5)]
+# Goupilles de centrage partie 1 / partie 2 (sur l'axe X, entre les rails)
+PIN_R     = 2.0
+PIN_PTS   = [( 15.0, 0.0), (-15.0, 0.0)]
+
+# ========================= OUTILS ====================================
+
+def box(dx, dy, dz, x=0.0, y=0.0, z=0.0):
+    return Part.makeBox(dx, dy, dz, App.Vector(x, y, z))
+
+def cyl_x(radius, length, y, z, x=0.0):
+    return Part.makeCylinder(radius, length, App.Vector(x, y, z), App.Vector(1, 0, 0))
+
+def cyl_z(radius, height, x, y, z):
+    return Part.makeCylinder(radius, height, App.Vector(x, y, z), App.Vector(0, 0, 1))
+
+def groove_cutters():
+    return [cyl_x(GR_R, BODY_X + 4.0, s * RAIL_SPACING / 2.0, Z_RAIL_C, -(BODY_X + 4.0) / 2.0)
+            for s in (-1, 1)]
+
+# ========================= PIÈCE 1 : ASSISE ==========================
+
+def build_part1():
+    s = box(PLATE_X, PLATE_Y, R + BOTTOM_WALL, -PLATE_X / 2.0, -PLATE_Y / 2.0, Z0)
+    for g in groove_cutters():
+        s = s.cut(g)
+    for (px, py) in SCREW_PTS:
+        s = s.cut(cyl_z(SCREW_PILOT / 2.0, R + BOTTOM_WALL + 2.0, px, py, Z0 - 1.0))
+    for (px, py) in PIN_PTS:
+        s = s.fuse(cyl_z(PIN_R, 2.0, px, py, Z_RAIL_C))
+    return s
+
+# ========================= PIÈCE 2 : CORPS ===========================
+
+def build_part2():
+    s = box(BODY_X, BODY_Y, Z_TOP - Z_RAIL_C, -BODY_X / 2.0, -BODY_Y / 2.0, Z_RAIL_C)
+    for g in groove_cutters():
+        s = s.cut(g)
+    s = s.cut(cyl_z(POCKET_R, POCKET_DEPTH + 1.0, 0.0, 0.0, Z_POCKET))
+    for (px, py) in PIN_PTS:
+        s = s.cut(cyl_z(PIN_R + 0.1, 2.4, px, py, Z_RAIL_C - 0.2))
+    for (px, py) in SCREW_PTS:
+        s = s.cut(cyl_z(SCREW_DIA / 2.0, Z_TOP - Z_RAIL_C + 2.0, px, py, Z_RAIL_C - 1.0))
+        csk = Part.makeCone(SCREW_CSK_DIA / 2.0, SCREW_DIA / 2.0, 1.6,
+                            App.Vector(px, py, Z_TOP - 1.6), App.Vector(0, 0, 1))
+        s = s.cut(csk)
+    return s
+
+# ========================= PIÈCE 3 : COUVERCLE =======================
+
+def build_lid():
+    s = cyl_z(POCKET_R - LID_CLEARANCE, LID_THICKNESS, 0.0, 0.0, Z_TOP - LID_THICKNESS)
+    notch = box(6.0, 4.0, LID_THICKNESS + 2.0,
+                -3.0, POCKET_R - 3.0, Z_TOP - LID_THICKNESS - 1.0)
+    return s.cut(notch)
+
+# ========================= ASSEMBLAGE ================================
+
+def add(doc, name, label, shape, color):
+    obj = doc.addObject("Part::Feature", name)
+    obj.Shape = shape
+    obj.Label = label
+    try:
+        if App.GuiUp:
+            obj.ViewObject.ShapeColor = color
+    except Exception:
+        pass
+    return obj
+
+def run():
+    if DOC_NAME in App.listDocuments():
+        App.closeDocument(DOC_NAME)
+    doc = App.newDocument(DOC_NAME)
+
+    add(doc, "Part1_Assise", "Partie 1 - Assise (sous les rails)",
+        build_part1(), (0.65, 0.65, 0.65))
+    add(doc, "Part2_Corps", "Partie 2 - Corps (sur les rails, logement tag)",
+        build_part2(), (0.95, 0.45, 0.10))
+    add(doc, "Part3_Couvercle", "Partie 3 - Couvercle",
+        build_lid(), (0.15, 0.15, 0.15))
+
+    doc.recompute()
+
+    screw_len = (Z_TOP - Z0) + 1.0
+    App.Console.PrintMessage(
+        "\n=== Support Moto Tag 2 ===\n"
+        "Entraxe rails           : %.1f mm\n"
+        "Hauteur rail -> tag     : %.1f mm\n"
+        "Logement tag            : D%.1f x %.1f mm\n"
+        "Hauteur totale montage  : %.1f mm (z = %.1f a %.1f)\n"
+        "Vis M3 recommandees     : 2 x M3x%d tete fraisee\n"
+        "=== 3 pieces creees ===\n"
+        % (RAIL_SPACING, RAIL_TO_TAG_HEIGHT, TAG_DIAMETER + TAG_FIT, POCKET_DEPTH,
+           Z_TOP - Z0, Z0, Z_TOP, round(screw_len))
+    )
+    return doc
+
+def exporter_step(chemin):
+    doc = App.getDocument(DOC_NAME)
+    import Import
+    Import.export([doc.getObject("Part1_Assise"),
+                   doc.getObject("Part2_Corps"),
+                   doc.getObject("Part3_Couvercle")], chemin)
+    App.Console.PrintMessage("STEP exporte : %s\n" % chemin)
+
+run()
